@@ -14,7 +14,7 @@
 //                    ./emojii 🐷 🍕 ❤ --width 50
 //                    ./emojii 🐷 --color --width 60
 //                    ./emojii 🐷 --8bit --width 60
-//                    ./emojii 🚀 --no-color --ramp " .o*@"
+//                    ./emojii 🚀 --ramp " .o*@"
 //                    ./emojii 🐷 --flip
 //
 
@@ -24,6 +24,10 @@ import Darwin
 import Foundation
 
 // MARK: - Configuration
+
+/// Tool version. Bump this with every change; see "Version History" in
+/// the README and `./emojii --version`.
+let VERSION = "1.2"
 
 /// Light -> dense ramp for monochrome output. Plain ASCII, so it prints
 /// correctly in any terminal.
@@ -287,7 +291,7 @@ func crop(_ grid: Grid, threshold: Float = 0.04) -> Grid {
 func flipVertical(_ grid: Grid) -> Grid {
     guard grid.width > 0, grid.height > 0 else { return grid }
 
-    var cells = [Float](repeating: 0, count: grid.cells.count)
+    var cells = grid.cells
     for y in 0..<grid.height / 2 {
         let top = y * grid.width
         let bottom = (grid.height - 1 - y) * grid.width
@@ -432,7 +436,7 @@ func crop(_ grid: PixelGrid, threshold: UInt8 = ALPHA_CUTOFF) -> PixelGrid {
 func flipVertical(_ grid: PixelGrid) -> PixelGrid {
     guard grid.width > 0, grid.height > 0 else { return grid }
 
-    var pixels = grid.pixels
+    var pixels = grid.pixels   // copy before swapping in place
     for y in 0..<grid.height / 2 {
         let top = y * grid.width
         let bottom = (grid.height - 1 - y) * grid.width
@@ -774,6 +778,7 @@ func printUsage() {
           --8bit          half-block output with ANSI 24-bit colour
           --no-color      plain ASCII output (default)
       -h, --help          show this help
+      -v, --version       print the version and exit
 
     Output is plain ASCII by default; --color keeps the ASCII ramp but tints
     the characters with the emoji's own colours, --8bit switches to the
@@ -788,6 +793,12 @@ func printUsage() {
       emojii 🐷 --flip
     """
     FileHandle.standardOutput.write(Data((usage + "\n").utf8))
+}
+
+/// Prints the version line and exits with code 0.
+func printVersion() -> Never {
+    print("emojii \(VERSION)")
+    exit(0)
 }
 
 /// Prints an error message plus usage and exits with code 2.
@@ -861,6 +872,9 @@ func parseArguments(_ arguments: [String]) -> Options? {
         case "-h", "--help":
             printUsage()
             exit(0)
+
+        case "-v", "--version":
+            printVersion()
 
         default:
             if argument.hasPrefix("-") { fail("unknown option: \(argument)") }

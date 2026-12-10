@@ -4,6 +4,24 @@ A cli tool to convert emojis to ASCII art, built with Swift, made for MacOS
 ## Intro
 A little nonsense project that is just fun to play with. I hope it will produce a little glimpse of happiness in these crazy times. Based on 100% human creativity and 100% vibe-coding. Do with it what you like, preferably make someone happy 😅
 
+```
+           :-=======-:
+         :++=-------==+-
+        =+=-----------=+=.
+.--.   -+====----=*##*==+=    --.
+++++   ++=*%#====@@@@@%==+.  =+++
+-+===::*==#%%+==+@%%%@%==+-:===+=
+ ++====*=========+###*===++===++.
+  ++===*==+************==++==++.
+   -*+++===+#%%%%%%%#*===+*+*=.
+     -*+====+#******+====+*-.
+     .*+=++++*+++++*++++=++:
+    .++++++++*******++++++++.
+   .+++++***+++++++++***++++*:
+  :++++***#***++++++**##**+++*-
+  =***+=-::-=++***++=-::-=++**+.
+```
+
 Enough said, let's start with the fun part ...
 
 ## Build
