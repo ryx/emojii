@@ -1,8 +1,8 @@
 #!/usr/bin/env swift
 //
 //  emojii.swift
-//  Converts emoji into ASCII art (monochrome or ANSI 24-bit colour) and
-//  prints it to the console.
+//  Converts emoji into ASCII art (monochrome, ASCII with ANSI colour, or
+//  half-block 24-bit colour) and prints it to the console.
 //
 //  macOS only. System frameworks only (CoreGraphics + CoreText + Darwin):
 //  no packages, no font downloads, no AppKit.
@@ -13,6 +13,7 @@
 //  Examples        : ./emojii 🐷
 //                    ./emojii 🐷 🍕 ❤ --width 50
 //                    ./emojii 🐷 --color --width 60
+//                    ./emojii 🐷 --8bit --width 60
 //                    ./emojii 🚀 --no-color --ramp " .o*@"
 //                    ./emojii 🐷 --flip
 //
@@ -58,11 +59,12 @@ let ESC = "\u{1B}"
 
 // MARK: - Colour mode selection
 
-/// When to emit ANSI colour codes. Colour is off by default and must be
-/// enabled explicitly with --color.
-enum ColorMode {
-    case always   // --color
-    case never    // default; --no-color
+/// Which flavour of output to produce. Colour is off by default and must
+/// be enabled explicitly with --color or --8bit.
+enum OutputMode {
+    case ascii    // default; --no-color: plain ASCII ramp art
+    case color    // --color: ASCII ramp art coloured with ANSI codes
+    case blocks   // --8bit: half-block characters, 24-bit colour
 }
 
 // MARK: - Errors
@@ -623,6 +625,106 @@ func colorLines(from grid: PixelGrid, invert: Bool) -> [String] {
     return lines
 }
 
+// MARK: - Coloured ASCII output
+
+/// Box-filter downsample of a pixel grid to the requested character width,
+/// returning the ink grid plus the average colour of every cell. This is the
+/// shared foundation of the --color mode: ASCII ramp characters, each tinted
+/// with the colour of the emoji pixels underneath.
+func downsampleColored(_ grid: PixelGrid, targetWidth: Int, aspect: CGFloat) -> (Grid, PixelGrid) {
+    guard grid.width > 0, grid.height > 0, targetWidth > 0 else {
+        return (Grid(width: 0, height: 0, cells: []),
+                PixelGrid(width: 0, height: 0, pixels: []))
+    }
+
+    let targetHeight = max(1, Int((CGFloat(targetWidth) * CGFloat(grid.height)
+                                   / CGFloat(grid.width) * aspect).rounded()))
+    var ink = [Float](repeating: 0, count: targetWidth * targetHeight)
+    var colors = [Pixel](repeating: Pixel(), count: targetWidth * targetHeight)
+
+    for ty in 0..<targetHeight {
+        let y0 = ty * grid.height / targetHeight
+        let y1 = max(y0 + 1, (ty + 1) * grid.height / targetHeight)
+        for tx in 0..<targetWidth {
+            let x0 = tx * grid.width / targetWidth
+            let x1 = max(x0 + 1, (tx + 1) * grid.width / targetWidth)
+
+            var inkSum: Float = 0
+            var sumR = 0, sumG = 0, sumB = 0, count = 0
+            for y in y0..<min(y1, grid.height) {
+                for x in x0..<min(x1, grid.width) {
+                    let pixel = grid[x, y]
+                    guard pixel.a > 4 else { continue }
+                    let luminance = (0.299 * Float(pixel.r)
+                                   + 0.587 * Float(pixel.g)
+                                   + 0.114 * Float(pixel.b)) / 255
+                    let darkness = max(0, min(1, 1 - luminance))
+                    inkSum += (Float(pixel.a) / 255)
+                        * (SILHOUETTE + (1 - SILHOUETTE) * darkness)
+                    sumR += Int(pixel.r); sumG += Int(pixel.g); sumB += Int(pixel.b)
+                    count += 1
+                }
+            }
+            if count > 0 {
+                ink[ty * targetWidth + tx] = inkSum / Float(count)
+                colors[ty * targetWidth + tx] = Pixel(
+                    r: UInt8(sumR / count), g: UInt8(sumG / count),
+                    b: UInt8(sumB / count), a: 255)
+            }
+        }
+    }
+    return (Grid(width: targetWidth, height: targetHeight, cells: ink),
+            PixelGrid(width: targetWidth, height: targetHeight, pixels: colors))
+}
+
+/// Converts ink + colour grids into terminal lines: one ASCII ramp character
+/// per cell, tinted with the cell's average colour. Blank cells (no emoji
+/// ink at all) stay uncoloured spaces.
+func asciiColorLines(ink: Grid, colors: PixelGrid,
+                    ramp: [Character], invert: Bool) -> [String] {
+    let steps = ramp.count - 1
+    var lines: [String] = []
+    lines.reserveCapacity(ink.height)
+
+    for y in 0..<ink.height {
+        // Only the columns up to the last visible character belong on this line.
+        var lineEnd = -1
+        for x in 0..<ink.width where colors[x, y].a > ALPHA_CUTOFF {
+            lineEnd = x
+        }
+        guard lineEnd >= 0 else {
+            lines.append("")
+            continue
+        }
+
+        var line = String()
+        line.reserveCapacity((lineEnd + 1) * 8)
+        var lastCell: ColorCell?
+        for x in 0...lineEnd {
+            let hasInk = colors[x, y].a > ALPHA_CUTOFF
+            var value = ink[x, y]
+            if invert { value = 1 - value }
+            let index = min(max(Int((value * Float(steps)).rounded()), 0), steps)
+            let character = hasInk ? ramp[index] : " "
+            let foreground: Color = hasInk ? colorOf(colors[x, y], invert: false) : .none
+            let cell = ColorCell(character: character, foreground: foreground,
+                                 background: .none)
+
+            if cell != lastCell && hasInk {
+                line += sgrSequence(cell)
+            }
+            line.append(cell.character)
+            if hasInk { lastCell = cell }
+        }
+        // Close the line on its own reset so no colour leaks past the emoji.
+        if lastCell != nil {
+            line += sgrReset
+        }
+        lines.append(line)
+    }
+    return lines
+}
+
 // MARK: - Shared pipeline
 
 /// Renders an emoji into one bitmap per glyph. Sequences (ZWJ, flags)
@@ -653,7 +755,7 @@ struct Options {
     var aspect = DEFAULT_CELL_ASPECT
     var invert = false
     var flip = false
-    var color = ColorMode.never
+    var mode = OutputMode.ascii
     var ramp = Array(DEFAULT_RAMP)
 }
 
@@ -664,20 +766,24 @@ func printUsage() {
     Options:
       -w, --width <N>     output width in terminal columns (default: \(DEFAULT_WIDTH))
       -s, --size <N>      internal render size in px (default: \(DEFAULT_SIZE))
-      -a, --aspect <F>    cell height/width ratio, monochrome only (default: \(DEFAULT_CELL_ASPECT))
-      -r, --ramp <CHARS>  light -> dense characters, monochrome only (default: "\(DEFAULT_RAMP)")
+      -a, --aspect <F>    cell height/width ratio, ASCII modes only (default: \(DEFAULT_CELL_ASPECT))
+      -r, --ramp <CHARS>  light -> dense characters, ASCII modes only (default: "\(DEFAULT_RAMP)")
       -i, --invert        invert the output
       -f, --flip          reverse the row order (fixes upside-down output)
-      -c, --color         enable ANSI 24-bit colour output (off by default)
-          --no-color      disable colour output (default)
+      -c, --color         ASCII output coloured with ANSI 24-bit codes
+          --8bit          half-block output with ANSI 24-bit colour
+          --no-color      plain ASCII output (default)
       -h, --help          show this help
 
-    Output is plain ASCII by default; pass --color for colour output.
+    Output is plain ASCII by default; --color keeps the ASCII ramp but tints
+    the characters with the emoji's own colours, --8bit switches to the
+    half-block style.
 
     Examples:
       emojii 🐷
       emojii 🐷 🍕 ❤ --width 50
       emojii 🐷 --color --width 60
+      emojii 🐷 --8bit --width 60
       emojii 🚀 --no-color --ramp " .o*@" --invert
       emojii 🐷 --flip
     """
@@ -744,10 +850,13 @@ func parseArguments(_ arguments: [String]) -> Options? {
             options.flip = true
 
         case "-c", "--color":
-            options.color = .always
+            options.mode = .color
+
+        case "--8bit":
+            options.mode = .blocks
 
         case "--no-color":
-            options.color = .never
+            options.mode = .ascii
 
         case "-h", "--help":
             printUsage()
@@ -770,7 +879,8 @@ guard let options = parseArguments(arguments) else {
 
 let renderSize = min(max(options.size, MIN_RENDER_SIZE), MAX_RENDER_SIZE)
 
-let useColor = options.color != .never
+let useColor = options.mode != .ascii
+let useBlocks = options.mode == .blocks
 
 var monoBlocks: [[String]] = []
 var colorBlocks: [String] = []
@@ -789,12 +899,27 @@ for emoji in options.emojis {
             let composed = grids.count == 1
                 ? grids[0]
                 : placeSideBySide(grids, gap: max(1, renderSize / 16))
-            let sampled = sample(composed, targetWidth: options.width)
-            guard sampled.hasInk else {
-                throw RenderError.renderingFailed("glyph is blank")
+
+            if useBlocks {
+                let sampled = sample(composed, targetWidth: options.width)
+                guard sampled.hasInk else {
+                    throw RenderError.renderingFailed("glyph is blank")
+                }
+                colorBlocks.append(colorLines(from: sampled, invert: options.invert)
+                                     .joined(separator: "\n"))
+            } else {
+                let (ink, colors) = downsampleColored(composed, targetWidth: options.width,
+                                                      aspect: options.aspect)
+                var normalized = ink
+                normalize(&normalized)
+                guard normalized.peak > 0.05 else {
+                    throw RenderError.renderingFailed("glyph is blank")
+                }
+                colorBlocks.append(asciiColorLines(ink: normalized, colors: colors,
+                                                   ramp: options.ramp,
+                                                   invert: options.invert)
+                                     .joined(separator: "\n"))
             }
-            colorBlocks.append(colorLines(from: sampled, invert: options.invert)
-                                 .joined(separator: "\n"))
         } else {
             var grids = bitmaps.map { inkGrid(from: $0) }
             if options.flip {

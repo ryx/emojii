@@ -21,6 +21,9 @@ Then run like this
 
 
 ## Usage
+
+### The basics
+
 A single emojii ... oink, oink
 
     ./emojii 🐷
@@ -72,6 +75,8 @@ Or maybe invert it?
 @@@@@@@@@@%*+==---:::::--==+*#@@@@@@@@@@
 @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
 ```
+
+### Getting serious
 
 We can also make reallllllly big pigs, actually
 
@@ -182,13 +187,31 @@ Now, let's have a party!!!
             ...::...               .+**+=-::-=++***+=-:::-=+**+-                ..:::..
 ```
 
-Everybody likes ANSI-color output, don't they? (this is where it starts getting mainstream ;) ..)
+### This is where it starts getting mainstream ;) ...
 
-    ./emojii 🐷 --color 
+Everybody likes ANSI-color output, don't they? So we of course have ASCII ramp characters, each coloured with ANSI 24-bit codes — the best of both worlds
+
+    ./emojii 🐷 --color
 ![Example](media/piig-color.png)
 
+And for those old people around there (or the young ones who simply like those oldschool graphics from their boomer parents), we _of course_ have **8 bit visuals**
+
+    ./emojii 🐷 --8bit
+![Example](media/piig-8bit.png)
+
+Thanks for staying with me until down here. Now go and get piggy!
+
+    ./emojii ❤ --width 25 --color
+![Example](media/awwwsooocute.png)
 
 ## Now, how on earth did this happen?
 I was playing around with Qwen4 and built a little chat UI based on SwiftUI. As any sane developer would do, I first built a Markdown renderer and a Syntax Highlighter to allow my brain to identify the sourcecode in those walls of text. During lots of random prompts to generate sourcecode output to test my highlighting, it just occured that I asked Qwen to build a swift cli app that converts emojis to asciii art. Et voilà .. saved my day.
 
-Thanks for staying with me until down here. Now go and get piggy!
+
+## Version History
+
+### 1.0
+Initial release with everything needed to have fun. And quite a bit more, like custom ramps.
+
+### 1.1
+Surprise: `--color` is now `--8bit`!!! Wat? Yeah, because therealcolormode `--color` said so. SO AWESOME!!!!!
