@@ -161,6 +161,37 @@ assert $([ $CODE -eq 0 ] && [ -n "$OUT" ] && echo pass || echo fail) "multi-emoj
 run 🐷 🍕 ❤ --8bit --width 10
 assert $([ $CODE -eq 0 ] && [ -n "$OUT" ] && echo pass || echo fail) "multi-emoji --8bit exits 0"
 
+# --- Image input (--input) ---------------------------------------------------
+
+echo "[--input]"
+IMG="$ROOT/media/awwwsooocute.png"
+
+run --input "$IMG" --width 20
+assert $([ $CODE -eq 0 ] && [ -n "$OUT" ] && echo pass || echo fail) "image input exits 0 and prints output"
+
+assert $(printf '%s' "$OUT" | grep -qv '[^ .:-=+*#%@]' \
+    && echo pass || echo fail) "image ASCII output contains only ramp characters"
+
+assert $(printf '%s' "$OUT" | grep -q $'\033' \
+    && echo fail || echo pass) "image ASCII output contains no ANSI escapes"
+
+run --input "$IMG" --8bit --width 20
+assert $([ $CODE -eq 0 ] && printf '%s' "$OUT" | grep -q '█\|▀\|▄' \
+    && echo pass || echo fail) "image --8bit uses half-block characters"
+
+run --input "$IMG" --color --width 20
+assert $([ $CODE -eq 0 ] && printf '%s' "$OUT" | grep -q $'\033\[38;2;' \
+    && echo pass || echo fail) "image --color emits 24-bit foreground codes"
+
+run --input "$IMG" --flip --invert --width 20
+assert $([ $CODE -eq 0 ] && [ -n "$OUT" ] && echo pass || echo fail) "--flip and --invert work with --input"
+
+run --input "$ROOT/media/does-not-exist.png"
+assert $([ $CODE -eq 1 ] && echo pass || echo fail) "missing image file exits 1"
+
+run --input "$ROOT/media/does-not-exist.png" 🐷
+assert $([ $CODE -eq 0 ] && [ -n "$OUT" ] && echo pass || echo fail) "missing image warns but emoji still renders"
+
 # --- Error handling ----------------------------------------------------------
 
 echo "[errors]"

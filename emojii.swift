@@ -1,8 +1,9 @@
 #!/usr/bin/env swift
 //
 //  emojii.swift
-//  Converts emoji into ASCII art (monochrome, ASCII with ANSI colour, or
-//  half-block 24-bit colour) and prints it to the console.
+//  Converts emoji (or any image file) into ASCII art (monochrome, ASCII
+//  with ANSI colour, or half-block 24-bit colour) and prints it to the
+//  console.
 //
 //  macOS only. System frameworks only (CoreGraphics + CoreText + Darwin):
 //  no packages, no font downloads, no AppKit.
@@ -16,18 +17,20 @@
 //                    ./emojii 🐷 --8bit --width 60
 //                    ./emojii 🚀 --ramp " .o*@"
 //                    ./emojii 🐷 --flip
+//                    ./emojii --input photo.png --width 60
 //
 
 import CoreGraphics
 import CoreText
 import Darwin
 import Foundation
+import ImageIO
 
 // MARK: - Configuration
 
 /// Tool version. Bump this with every change; see "Version History" in
 /// the README and `./emojii --version`.
-let VERSION = "1.2"
+let VERSION = "1.3"
 
 /// Light -> dense ramp for monochrome output. Plain ASCII, so it prints
 /// correctly in any terminal.
@@ -76,6 +79,7 @@ enum OutputMode {
 enum RenderError: Error, CustomStringConvertible {
     case unsupportedGlyph(String)
     case renderingFailed(String)
+    case imageLoadFailed(String)
 
     var description: String {
         switch self {
@@ -83,6 +87,8 @@ enum RenderError: Error, CustomStringConvertible {
             return "no glyph for \"\(text)\" in \(EMOJI_FONT_NAME)"
         case .renderingFailed(let reason):
             return "rendering failed: \(reason)"
+        case .imageLoadFailed(let reason):
+            return "could not load image: \(reason)"
         }
     }
 }
@@ -750,10 +756,63 @@ func renderBitmaps(_ text: String, pixelSize: Int) throws -> [Bitmap] {
     return bitmaps
 }
 
+// MARK: - Image input
+
+/// Loads an image file (PNG, JPEG, ...) and rasterises it into a bitmap,
+/// scaled so its longest side matches `pixelSize`. The result feeds the
+/// same pipelines as a rendered emoji glyph.
+func loadBitmap(path: String, pixelSize: Int) throws -> Bitmap {
+    guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+          let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+        throw RenderError.imageLoadFailed("cannot read \"\(path)\"")
+    }
+
+    let scale = CGFloat(pixelSize) / CGFloat(max(image.width, image.height))
+    let targetWidth = max(1, Int((CGFloat(image.width) * scale).rounded()))
+    let targetHeight = max(1, Int((CGFloat(image.height) * scale).rounded()))
+
+    guard let context = CGContext(data: nil, width: targetWidth, height: targetHeight,
+                                  bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGBitmapInfo(rawValue:
+                                      CGImageAlphaInfo.premultipliedLast.rawValue)) else {
+        throw RenderError.imageLoadFailed("cannot create a drawing context")
+    }
+    context.interpolationQuality = .high
+    context.draw(image, in: CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight))
+
+    guard let data = context.data else {
+        throw RenderError.imageLoadFailed("cannot read the drawing context")
+    }
+    let bytesPerRow = context.bytesPerRow
+    let buffer = data.bindMemory(to: UInt8.self,
+                                 capacity: bytesPerRow * targetHeight)
+
+    var pixels = [Pixel](repeating: Pixel(), count: targetWidth * targetHeight)
+    for y in 0..<targetHeight {
+        let rowStart = y * bytesPerRow
+        for x in 0..<targetWidth {
+            let source = rowStart + x * 4
+            let alpha = buffer[source + 3]
+            var pixel = Pixel()
+            pixel.a = alpha
+            if alpha > 0 {
+                // Reverse premultiplication: colours independent of alpha.
+                pixel.r = UInt8(min(255, Int(buffer[source]) * 255 / Int(alpha)))
+                pixel.g = UInt8(min(255, Int(buffer[source + 1]) * 255 / Int(alpha)))
+                pixel.b = UInt8(min(255, Int(buffer[source + 2]) * 255 / Int(alpha)))
+            }
+            pixels[y * targetWidth + x] = pixel
+        }
+    }
+    return Bitmap(width: targetWidth, height: targetHeight, pixels: pixels)
+}
+
 // MARK: - Command line
 
 struct Options {
     var emojis: [String] = []
+    var input: String?
     var width = DEFAULT_WIDTH
     var size = DEFAULT_SIZE
     var aspect = DEFAULT_CELL_ASPECT
@@ -766,6 +825,7 @@ struct Options {
 func printUsage() {
     let usage = """
     Usage: emojii [options] EMOJI ...
+           emojii --input IMAGE [options]
 
     Options:
       -w, --width <N>     output width in terminal columns (default: \(DEFAULT_WIDTH))
@@ -777,12 +837,14 @@ func printUsage() {
       -c, --color         ASCII output coloured with ANSI 24-bit codes
           --8bit          half-block output with ANSI 24-bit colour
           --no-color      plain ASCII output (default)
+      -I, --input <FILE>  use an image file (PNG, JPEG, ...) instead of emoji
       -h, --help          show this help
       -v, --version       print the version and exit
 
     Output is plain ASCII by default; --color keeps the ASCII ramp but tints
     the characters with the emoji's own colours, --8bit switches to the
-    half-block style.
+    half-block style. With --input, the image is treated like an emoji:
+    all other options apply unchanged.
 
     Examples:
       emojii 🐷
@@ -791,6 +853,8 @@ func printUsage() {
       emojii 🐷 --8bit --width 60
       emojii 🚀 --no-color --ramp " .o*@" --invert
       emojii 🐷 --flip
+      emojii --input photo.png --width 60
+      emojii --input photo.png --8bit --width 80
     """
     FileHandle.standardOutput.write(Data((usage + "\n").utf8))
 }
@@ -826,7 +890,8 @@ func parseArguments(_ arguments: [String]) -> Options? {
         }
 
         switch argument {
-        case "-w", "--width", "-s", "--size", "-a", "--aspect", "-r", "--ramp":
+        case "-w", "--width", "-s", "--size", "-a", "--aspect", "-r", "--ramp",
+             "-I", "--input":
             let raw: String
             if let inline = inlineValue {
                 raw = inline
@@ -849,6 +914,8 @@ func parseArguments(_ arguments: [String]) -> Options? {
                     fail("invalid aspect: \(raw)")
                 }
                 options.aspect = CGFloat(value)
+            case "-I", "--input":
+                options.input = raw
             default:
                 guard raw.count > 1 else { fail("ramp needs at least two characters") }
                 options.ramp = Array(raw)
@@ -881,7 +948,8 @@ func parseArguments(_ arguments: [String]) -> Options? {
             options.emojis.append(argument)
         }
     }
-    return options.emojis.isEmpty ? nil : options
+    // Emoji arguments or --input are both valid sources.
+    return (options.emojis.isEmpty && options.input == nil) ? nil : options
 }
 
 // MARK: - Entry point
@@ -899,9 +967,31 @@ let useBlocks = options.mode == .blocks
 var monoBlocks: [[String]] = []
 var colorBlocks: [String] = []
 
+// One bitmap per source: the --input image, or every emoji argument.
+// A source that fails to load only produces a warning; the rest still render.
+var sources: [(bitmap: Bitmap, label: String)] = []
+if let path = options.input {
+    do {
+        sources.append((try loadBitmap(path: path, pixelSize: renderSize), path))
+    } catch let error as RenderError {
+        FileHandle.standardError.write(Data("warning: \(error.description)\n".utf8))
+    } catch {
+        FileHandle.standardError.write(Data("warning: \(error.localizedDescription)\n".utf8))
+    }
+}
 for emoji in options.emojis {
     do {
-        let bitmaps = try renderBitmaps(emoji, pixelSize: renderSize)
+        sources.append((try renderBitmaps(emoji, pixelSize: renderSize)[0], emoji))
+    } catch let error as RenderError {
+        FileHandle.standardError.write(Data("warning: \(error.description)\n".utf8))
+    } catch {
+        FileHandle.standardError.write(Data("warning: \(error.localizedDescription)\n".utf8))
+    }
+}
+
+for source in sources {
+    do {
+        let bitmaps = [source.bitmap]
 
         if useColor {
             var grids = bitmaps.map {
